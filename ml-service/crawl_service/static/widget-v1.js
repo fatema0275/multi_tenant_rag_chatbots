@@ -28,6 +28,10 @@
       apiBaseUrl = '';
     }
   }
+  // If embedded in a third-party site or separate client dev port, default to backend URL
+  if (!apiBaseUrl || (window.location && window.location.origin === apiBaseUrl && window.location.port !== '5000')) {
+    apiBaseUrl = 'http://localhost:5000';
+  }
 
   // Fallback default config
   var config = {
@@ -163,8 +167,8 @@
     containerEl.id = 'sitemind-widget-root';
     document.body.appendChild(containerEl);
 
-    // Closed Shadow DOM mode
-    shadowRoot = containerEl.attachShadow({ mode: 'closed' });
+    // Open Shadow DOM mode
+    shadowRoot = containerEl.attachShadow({ mode: 'open' });
 
     renderWidget();
     attachEventListeners();
@@ -505,21 +509,27 @@
       .sm-mic-btn {
         position: absolute !important;
         right: 8px !important;
+        top: 50% !important;
+        transform: translateY(-50%) !important;
         background: transparent !important;
         border: none !important;
         cursor: pointer !important;
-        padding: 6px !important;
+        padding: 5px !important;
         display: flex !important;
         align-items: center !important;
         justify-content: center !important;
         color: #888888 !important;
         border-radius: 50% !important;
-        transition: color 0.2s ease, transform 0.2s ease !important;
+        z-index: 10 !important;
+        width: 30px !important;
+        height: 30px !important;
+        transition: color 0.2s ease, transform 0.2s ease, background-color 0.2s ease !important;
       }
 
       .sm-mic-btn:hover {
         color: ${theme} !important;
-        transform: scale(1.1) !important;
+        transform: translateY(-50%) scale(1.12) !important;
+        background-color: rgba(0, 0, 0, 0.05) !important;
       }
 
       .sm-mic-btn svg {
@@ -1154,23 +1164,32 @@
   function setupVoiceInput(micBtn, inputEl) {
     if (!micBtn || !inputEl) return;
 
-    var mediaRecorder = null;
-    var audioChunks = [];
-    var mediaStream = null;
     var isRecording = false;
     var isTranscribing = false;
+    var activeEngine = null; // 'native' or 'sarvam'
+    var nativeRecognition = null;
+    var mediaRecorder = null;
+    var mediaStream = null;
+    var audioChunks = [];
+    var autoStopTimer = null;
+    var silenceTimer = null;
+    var audioContext = null;
+    var analyser = null;
     var originalPlaceholder = inputEl.getAttribute('placeholder') || 'Type a message...';
 
-    function setRecordingUI(recording) {
+    // Check for native SpeechRecognition (Chrome, Edge, Safari)
+    var SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+
+    function setRecordingUI(recording, label) {
       isRecording = recording;
       if (recording) {
         micBtn.classList.add('sm-mic-recording');
-        micBtn.setAttribute('title', 'Click to finish recording (listening...)');
-        inputEl.setAttribute('placeholder', 'Listening... speak now');
+        micBtn.setAttribute('title', 'Listening… speak now (click to stop)');
+        inputEl.setAttribute('placeholder', label || 'Listening… speak now');
         inputEl.classList.add('sm-input-recording');
       } else {
         micBtn.classList.remove('sm-mic-recording');
-        micBtn.setAttribute('title', 'Voice input (Sarvam AI)');
+        micBtn.setAttribute('title', 'Voice input (Click and speak)');
         inputEl.setAttribute('placeholder', originalPlaceholder);
         inputEl.classList.remove('sm-input-recording');
       }
@@ -1180,33 +1199,118 @@
       isTranscribing = transcribing;
       if (transcribing) {
         micBtn.classList.add('sm-mic-transcribing');
-        micBtn.setAttribute('title', 'Transcribing with Sarvam AI...');
-        inputEl.setAttribute('placeholder', 'Transcribing voice...');
+        micBtn.setAttribute('title', 'Transcribing voice…');
+        inputEl.setAttribute('placeholder', 'Transcribing voice…');
       } else {
         micBtn.classList.remove('sm-mic-transcribing');
         inputEl.setAttribute('placeholder', originalPlaceholder);
       }
     }
 
-    micBtn.addEventListener('click', function (e) {
-      e.preventDefault();
-      e.stopPropagation();
+    function cleanupAudioContext() {
+      if (silenceTimer) {
+        clearTimeout(silenceTimer);
+        silenceTimer = null;
+      }
+      if (autoStopTimer) {
+        clearTimeout(autoStopTimer);
+        autoStopTimer = null;
+      }
+      if (audioContext && audioContext.state !== 'closed') {
+        try { audioContext.close(); } catch (_) {}
+        audioContext = null;
+      }
+    }
 
-      if (isTranscribing) return;
+    function stopVoiceInput() {
+      cleanupAudioContext();
 
-      if (isRecording) {
-        if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-          mediaRecorder.stop();
-        }
-        setRecordingUI(false);
-        return;
+      if (activeEngine === 'native' && nativeRecognition) {
+        try { nativeRecognition.stop(); } catch (_) {}
+      } else if (activeEngine === 'sarvam' && mediaRecorder && mediaRecorder.state !== 'inactive') {
+        try { mediaRecorder.stop(); } catch (_) {}
       }
 
+      setRecordingUI(false);
+      activeEngine = null;
+    }
+
+    function startNativeRecognition() {
+      try {
+        var recognition = new SpeechRecognition();
+        nativeRecognition = recognition;
+        activeEngine = 'native';
+
+        recognition.lang = navigator.language || 'en-US';
+        recognition.continuous = false;
+        recognition.interimResults = true;
+        recognition.maxAlternatives = 1;
+
+        var startVal = inputEl.value.trim();
+        var interimAccumulator = '';
+
+        recognition.onstart = function () {
+          setRecordingUI(true, 'Listening… speak now');
+        };
+
+        recognition.onresult = function (event) {
+          var interim = '';
+          var finalResult = '';
+
+          for (var i = event.resultIndex; i < event.results.length; ++i) {
+            var item = event.results[i];
+            if (item.isFinal) {
+              finalResult += item[0].transcript;
+            } else {
+              interim += item[0].transcript;
+            }
+          }
+
+          var spoken = finalResult || interim;
+          if (spoken) {
+            inputEl.value = startVal ? (startVal + ' ' + spoken).trim() : spoken.trim();
+          }
+        };
+
+        recognition.onspeechend = function () {
+          // Allow speech engine to finalize last words before stopping
+          setTimeout(function () {
+            try { recognition.stop(); } catch (_) {}
+          }, 400);
+        };
+
+        recognition.onerror = function (event) {
+          console.warn('[SiteMind Widget SpeechRecognition Error]:', event.error);
+          setRecordingUI(false);
+          activeEngine = null;
+          if (event.error === 'not-allowed') {
+            alert('Microphone access was denied. Please allow microphone permissions in your browser settings.');
+          } else {
+            // Gracefully fallback to server-side Sarvam AI recording
+            startSarvamRecording();
+          }
+        };
+
+        recognition.onend = function () {
+          setRecordingUI(false);
+          activeEngine = null;
+          inputEl.focus();
+        };
+
+        recognition.start();
+      } catch (err) {
+        console.warn('[SiteMind Widget Native SpeechRecognition init failed, falling back to Sarvam]:', err.message);
+        startSarvamRecording();
+      }
+    }
+
+    function startSarvamRecording() {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        alert('Voice input is not supported in this browser.');
+        alert('Microphone access is not supported in this browser.');
         return;
       }
 
+      activeEngine = 'sarvam';
       navigator.mediaDevices.getUserMedia({ audio: true })
         .then(function (stream) {
           mediaStream = stream;
@@ -1221,6 +1325,51 @@
 
           mediaRecorder = new MediaRecorder(stream, { mimeType: mimeType });
 
+          // Voice Activity / Silence detection setup
+          try {
+            var AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            if (AudioContextClass) {
+              audioContext = new AudioContextClass();
+              var source = audioContext.createMediaStreamSource(stream);
+              analyser = audioContext.createAnalyser();
+              analyser.fftSize = 512;
+              source.connect(analyser);
+
+              var dataArray = new Uint8Array(analyser.frequencyBinCount);
+              var hasSpoken = false;
+              var silenceStart = null;
+
+              var checkSilence = function () {
+                if (!isRecording) return;
+                analyser.getByteFrequencyData(dataArray);
+                var sum = 0;
+                for (var j = 0; j < dataArray.length; j++) sum += dataArray[j];
+                var avg = sum / dataArray.length;
+
+                if (avg > 12) {
+                  hasSpoken = true;
+                  silenceStart = null;
+                } else if (hasSpoken) {
+                  if (!silenceStart) silenceStart = Date.now();
+                  if (Date.now() - silenceStart > 1600) {
+                    // 1.6s of silence after speaking -> auto-stop
+                    stopVoiceInput();
+                    return;
+                  }
+                }
+                silenceTimer = setTimeout(checkSilence, 150);
+              };
+              silenceTimer = setTimeout(checkSilence, 300);
+            }
+          } catch (_) {}
+
+          // 8-second auto-stop safeguard
+          autoStopTimer = setTimeout(function () {
+            if (isRecording) {
+              stopVoiceInput();
+            }
+          }, 8000);
+
           mediaRecorder.ondataavailable = function (evt) {
             if (evt.data && evt.data.size > 0) {
               audioChunks.push(evt.data);
@@ -1228,6 +1377,7 @@
           };
 
           mediaRecorder.onstop = function () {
+            cleanupAudioContext();
             if (mediaStream) {
               mediaStream.getTracks().forEach(function (t) { t.stop(); });
               mediaStream = null;
@@ -1242,7 +1392,7 @@
             reader.readAsDataURL(audioBlob);
             reader.onloadend = function () {
               var base64Audio = reader.result;
-              var sttUrl = (apiBaseUrl || '') + '/api/widget/stt';
+              var sttUrl = (apiBaseUrl || 'http://localhost:5000') + '/api/widget/stt';
 
               fetch(sttUrl, {
                 method: 'POST',
@@ -1250,7 +1400,7 @@
                 body: JSON.stringify({
                   audio: base64Audio,
                   mime_type: mimeType,
-                  language_code: 'unknown'
+                  language_code: 'en-IN'
                 })
               })
                 .then(function (res) {
@@ -1281,7 +1431,31 @@
         .catch(function (err) {
           console.warn('[SiteMind Widget Mic Access Error]:', err.message);
           setRecordingUI(false);
+          cleanupAudioContext();
+          activeEngine = null;
+          if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+            alert('Microphone permission denied. Please allow microphone access.');
+          }
         });
+    }
+
+    micBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (isTranscribing) return;
+
+      if (isRecording) {
+        stopVoiceInput();
+        return;
+      }
+
+      // Prefer Native Web Speech API for instantaneous real-time transcription
+      if (SpeechRecognition) {
+        startNativeRecognition();
+      } else {
+        startSarvamRecording();
+      }
     });
   }
 

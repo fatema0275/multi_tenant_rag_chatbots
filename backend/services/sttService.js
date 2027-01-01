@@ -56,8 +56,13 @@ async function transcribeAudio({ audio, mimeType = 'audio/webm', languageCode = 
   const formData = new FormData();
   formData.append('file', audioBlob, `recording.${ext}`);
   formData.append('model', model || 'saaras:v4');
-  formData.append('language_code', languageCode || 'unknown');
+  const effectiveLang = (languageCode && languageCode !== 'auto' && languageCode !== 'unknown')
+    ? languageCode
+    : 'en-IN';
+  formData.append('language_code', effectiveLang);
   formData.append('mode', 'transcribe');
+
+  console.log(`[Sarvam STT] Submitting ${audioBuffer.length} bytes (${effectiveMimeType}) to Sarvam AI STT...`);
 
   const response = await fetch('https://api.sarvam.ai/speech-to-text', {
     method: 'POST',
@@ -71,14 +76,18 @@ async function transcribeAudio({ audio, mimeType = 'audio/webm', languageCode = 
 
   if (!response.ok) {
     const errorMessage = data?.error?.message || data?.message || `Sarvam STT failed with HTTP ${response.status}`;
+    console.error(`[Sarvam STT] Request failed (HTTP ${response.status}):`, data);
     const error = new Error(errorMessage);
     error.statusCode = response.status;
     error.details = data;
     throw error;
   }
 
+  const transcript = (data.transcript || '').trim();
+  console.log(`[Sarvam STT] Successfully transcribed (${data.language_code || 'detected'}): "${transcript}"`);
+
   return {
-    transcript: (data.transcript || '').trim(),
+    transcript,
     language_code: data.language_code || languageCode || 'unknown',
     request_id: data.request_id || null,
   };
