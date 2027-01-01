@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 
 # Load .env from the ml-service root (one level up from this file)
 _env_path = Path(__file__).resolve().parent.parent / ".env"
-load_dotenv(_env_path, override=True)
+load_dotenv(_env_path, override=False)
 
 
 class Config:
