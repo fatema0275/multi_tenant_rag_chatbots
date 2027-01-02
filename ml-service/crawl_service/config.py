@@ -36,7 +36,7 @@ class Config:
     # Flask                                                                #
     # ------------------------------------------------------------------ #
     FLASK_SECRET_KEY: str = os.getenv("FLASK_SECRET_KEY", "dev-secret-key")
-    FLASK_PORT: int = int(os.getenv("FLASK_PORT", "8001"))
+    FLASK_PORT: int = int(os.getenv("FLASK_PORT") or "8001")
     DEBUG: bool = os.getenv("FLASK_ENV", "production") == "development"
 
     # ------------------------------------------------------------------ #
