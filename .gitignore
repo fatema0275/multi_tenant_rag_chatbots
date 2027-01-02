@@ -39,3 +39,7 @@ celery.pid
 
 # Playwright
 playwright-report/
+
+# Hugging Face / ML model cache
+.cache/
+**/.cache/
